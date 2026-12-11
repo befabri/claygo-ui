@@ -449,7 +449,13 @@ func (r *Renderer) Render(commands claygo.RenderCommandArray) (renderErr error) 
 	r.clipped = false
 	var surfaceMaskBox claygo.BoundingBox
 	var surfaceMaskRadius float32
-	for _, command := range commands.Commands {
+	// previous is the command before this one, for an element with both an
+	// image and custom data, whose background comes in both commands.
+	var previous claygo.RenderCommand
+	for index, command := range commands.Commands {
+		if index > 0 {
+			previous = commands.Commands[index-1]
+		}
 		switch command.CommandType {
 		case claygo.RenderCommandTypeScissorStart:
 			clip := renderClipRect(command, r.scale, r.pixelWidth, r.pixelHeight)
@@ -488,11 +494,22 @@ func (r *Renderer) Render(commands claygo.RenderCommandArray) (renderErr error) 
 				return err
 			}
 		case claygo.RenderCommandTypeImage:
+			data := command.RenderData.Image
+			if err := r.drawBackground(command.BoundingBox, data.CornerRadius, data.BackgroundColor); err != nil {
+				return err
+			}
 			if err := r.drawImage(command); err != nil {
 				return err
 			}
 		case claygo.RenderCommandTypeCustom:
-			switch custom := command.RenderData.Custom.CustomData.(type) {
+			data := command.RenderData.Custom
+			drawn := previous.CommandType == claygo.RenderCommandTypeImage && previous.ID == command.ID
+			if !drawn {
+				if err := r.drawBackground(command.BoundingBox, data.CornerRadius, data.BackgroundColor); err != nil {
+					return err
+				}
+			}
+			switch custom := data.CustomData.(type) {
 			case SurfaceMask:
 				if custom.Radius > 0 {
 					surfaceMaskBox = command.BoundingBox
@@ -579,6 +596,9 @@ func (r *Renderer) drawImage(command claygo.RenderCommand) error {
 				entry.queued = true
 			default:
 			}
+		}
+		if command.RenderData.Image.BackgroundColor.A > 0 {
+			return nil
 		}
 		return r.roundedRect(command.BoundingBox, claygo.UniformCornerRadius(8), claygo.RGBA(53, 61, 91, 180))
 	}
@@ -1036,6 +1056,16 @@ func (r *Renderer) splitClusters(entry *textEntry) error {
 	}
 	entry.clusters = clusters
 	return nil
+}
+
+// drawBackground draws an image or custom element's background, which
+// claygo passes in the element's command instead of a rectangle, under
+// what the element draws.
+func (r *Renderer) drawBackground(box claygo.BoundingBox, corners claygo.CornerRadius, color claygo.Color) error {
+	if color.A <= 0 {
+		return nil
+	}
+	return r.roundedRect(box, corners, color)
 }
 
 func (r *Renderer) roundedRect(logicalBox claygo.BoundingBox, corners claygo.CornerRadius, color claygo.Color) error {
