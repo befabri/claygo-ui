@@ -2,16 +2,18 @@ package renderer
 
 import (
 	"testing"
+	"time"
 
 	"github.com/Zyko0/go-sdl3/sdl"
 	"github.com/befabri/claygo"
 )
 
 // softwareTarget is a renderer drawing into a surface with SDL's software
-// renderer.
+// renderer, on a clock that moves only when told.
 type softwareTarget struct {
 	surface  *sdl.Surface
 	renderer *Renderer
+	now      time.Time
 }
 
 func newSoftwareTarget(t *testing.T, width, height int32) *softwareTarget {
@@ -29,9 +31,11 @@ func newSoftwareTarget(t *testing.T, width, height int32) *softwareTarget {
 		sdl: native, corners: map[cornerKey]*cornerEntry{}, borders: map[borderStyle]*borderEntry{},
 		borderKits: map[borderKitKey]*borderKitEntry{}, meshes: map[uint32]*meshEntry{}, images: map[imageKey]*imageEntry{},
 	}
-	target := &softwareTarget{surface: surface, renderer: renderer}
+	target := &softwareTarget{surface: surface, renderer: renderer, now: time.Unix(1000, 0)}
+	renderer.clock = func() time.Time { return target.now }
 	renderer.Configure(width, height, width, height)
 	t.Cleanup(func() {
+		renderer.destroyLayers()
 		renderer.destroyCorners()
 		renderer.destroyBorders()
 		renderer.destroyBorderKits()

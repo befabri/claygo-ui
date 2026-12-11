@@ -172,6 +172,8 @@ type pixelScale struct {
 }
 
 // Renderer draws logical Clay commands in physical pixels with SDL3 and SDL3_ttf.
+// It draws each claygo opacity group into an offscreen layer and composites
+// the layer at the group's opacity.
 type Renderer struct {
 	sdl          *sdl.Renderer
 	engine       *ttf.TextEngine
@@ -212,12 +214,27 @@ type Renderer struct {
 	pixelWidth  int32
 	pixelHeight int32
 	frame       uint64
+	// layers are the opacity groups open while commands are drawn, and
+	// layerPool their targets by nesting depth.
+	layers        []openLayer
+	layerPool     []layerTarget
+	layerRect     sdl.FRect
+	layerFailed   bool
+	layerReported bool
+	// faded is the product of the opacities of the open groups that draw
+	// directly, for want of a layer; each color they draw is faded by it.
+	faded         float32
+	fadedVertices []sdl.Vertex
+	// frameTime is when the frame being drawn began, by clock, nil for
+	// time.Now.
+	frameTime time.Time
+	clock     func() time.Time
 }
 
 // Options configures a Renderer.
 type Options struct {
 	Transparent bool
-	// Diagnostics receives one-time backend and mask capability messages; nil disables them.
+	// Diagnostics receives one-time backend, mask and opacity-layer capability messages; nil disables them.
 	Diagnostics io.Writer
 	// Fonts is a discovery started before the window existed; nil discovers now.
 	Fonts *FontDiscovery
@@ -308,6 +325,10 @@ func (r *Renderer) Configure(logicalWidth, logicalHeight, pixelWidth, pixelHeigh
 		r.destroyBorders()
 		r.destroyBorderKits()
 		r.destroyMask()
+	}
+	if pixelWidth != r.pixelWidth || pixelHeight != r.pixelHeight {
+		// Layers keep their headroom, and may be tried again.
+		r.layerFailed = false
 	}
 	r.scale = next
 	r.pixelWidth = pixelWidth
@@ -418,8 +439,32 @@ func (r *Renderer) TextFit(text string, config claygo.TextElementConfig, width f
 	return length, fitted
 }
 
-func (r *Renderer) Render(commands claygo.RenderCommandArray) (renderErr error) {
+// Render draws commands and presents them.
+func (r *Renderer) Render(commands claygo.RenderCommandArray) error {
+	if err := r.draw(commands); err != nil {
+		return err
+	}
+	return r.sdl.Present()
+}
+
+func (r *Renderer) now() time.Time {
+	if r.clock != nil {
+		return r.clock()
+	}
+	return time.Now()
+}
+
+// draw draws commands onto the window, leaving them to be presented.
+func (r *Renderer) draw(commands claygo.RenderCommandArray) (renderErr error) {
 	r.frame++
+	r.frameTime = r.now()
+	r.faded = 1
+	// A frame that failed to leave a layer must not draw into it.
+	if r.sdl.RenderTarget() != nil {
+		if err := r.sdl.SetRenderTarget(nil); err != nil {
+			return fmt.Errorf("restore render target: %w", err)
+		}
+	}
 	// Collision texts must survive presentation but no longer than the following frame.
 	r.destroyTransientTexts()
 	r.consumeDecodedImages()
@@ -431,6 +476,9 @@ func (r *Renderer) Render(commands claygo.RenderCommandArray) (renderErr error) 
 		return fmt.Errorf("reset render clip: %w", err)
 	}
 	defer func() {
+		if err := r.abandonLayers(); renderErr == nil && err != nil {
+			renderErr = err
+		}
 		if err := r.sdl.SetClipRect(nil); renderErr == nil && err != nil {
 			renderErr = fmt.Errorf("reset render clip: %w", err)
 		}
@@ -480,6 +528,11 @@ func (r *Renderer) Render(commands claygo.RenderCommandArray) (renderErr error) 
 			return err
 		}
 		switch command.CommandType {
+		case claygo.RenderCommandTypeRectangle, claygo.RenderCommandTypeBorder, claygo.RenderCommandTypeText,
+			claygo.RenderCommandTypeImage, claygo.RenderCommandTypeCustom:
+			r.touchBox(command.BoundingBox)
+		}
+		switch command.CommandType {
 		case claygo.RenderCommandTypeRectangle:
 			data := command.RenderData.Rectangle
 			if err := r.roundedRect(command.BoundingBox, data.CornerRadius, data.BackgroundColor); err != nil {
@@ -520,7 +573,20 @@ func (r *Renderer) Render(commands claygo.RenderCommandArray) (renderErr error) 
 					return err
 				}
 			}
+		case claygo.RenderCommandTypeOpacityStart:
+			direct := drawsOnce(commands.Commands[index+1:])
+			if err := r.beginLayer(command.RenderData.Opacity.Opacity, clip, clipped, direct); err != nil {
+				return err
+			}
+		case claygo.RenderCommandTypeOpacityEnd:
+			if err := r.endLayer(); err != nil {
+				return err
+			}
 		}
+	}
+	// A truncated list leaves groups open; they are composited.
+	if err := r.endLayers(); err != nil {
+		return err
 	}
 	if len(clipStack) != 0 {
 		return fmt.Errorf("unbalanced render clip start: %d remaining", len(clipStack))
@@ -539,7 +605,8 @@ func (r *Renderer) Render(commands claygo.RenderCommandArray) (renderErr error) 
 	r.pruneBorderKitCache()
 	r.pruneMeshCache()
 	r.pruneImageCache()
-	return r.sdl.Present()
+	r.TrimLayers()
+	return nil
 }
 
 func renderClipRect(command claygo.RenderCommand, scale pixelScale, pixelWidth, pixelHeight int32) sdl.Rect {
@@ -614,7 +681,7 @@ func (r *Renderer) drawImage(command claygo.RenderCommand) error {
 	}
 
 	box := r.scale.boundingBox(command.BoundingBox)
-	vertices, indices := imageGeometry(box, entry.width, entry.height, command.RenderData.Image.CornerRadius, r.scale.density, handle.Cover, handle.Opacity)
+	vertices, indices := imageGeometry(box, entry.width, entry.height, command.RenderData.Image.CornerRadius, r.scale.density, handle.Cover, handle.Opacity*r.faded)
 	return r.sdl.RenderGeometry(entry.texture, vertices, indices)
 }
 
@@ -985,8 +1052,8 @@ func (r *Renderer) drawText(command claygo.RenderCommand) error {
 			}
 		}
 	}
-	color := data.TextColor
-	_, height, err := entry.text.Size()
+	color := r.fade(data.TextColor)
+	width, height, err := entry.text.Size()
 	if err != nil {
 		return err
 	}
@@ -997,6 +1064,13 @@ func (r *Renderer) drawText(command claygo.RenderCommand) error {
 	// centering in that box would move the text sideways as it changes.
 	x := box.X
 	y := float32(math.Round(float64(box.Y + (box.Height-float32(height))/2)))
+	// The text can outgrow a box Clay squeezed, and glyphs reach past their
+	// advances; a line's height around the text bounds them.
+	reach, line := float32(width), float32(height)
+	if spacing > 0 && len(entry.clusters) != 0 {
+		reach += float32(entry.clusters[len(entry.clusters)-1].runes) * spacing
+	}
+	r.touchLayer(pixelBounds{x - line, y - line, x + reach + line, y + 2*line})
 	if spacing <= 0 {
 		if err := entry.text.SetColor(channel(color.R), channel(color.G), channel(color.B), channel(color.A)); err != nil {
 			return err
@@ -1069,6 +1143,7 @@ func (r *Renderer) drawBackground(box claygo.BoundingBox, corners claygo.CornerR
 }
 
 func (r *Renderer) roundedRect(logicalBox claygo.BoundingBox, corners claygo.CornerRadius, color claygo.Color) error {
+	color = r.fade(color)
 	box := r.scale.boundingBox(logicalBox)
 	radius := minFloat(corners.TopLeft, corners.TopRight, corners.BottomLeft, corners.BottomRight) * r.scale.density
 	radius = min(radius, box.Width/2, box.Height/2)
@@ -1142,6 +1217,7 @@ func roundedRectCenterFills(box sdl.FRect, radius float32) []sdl.FRect {
 
 func (r *Renderer) drawBorder(command claygo.RenderCommand) error {
 	data := command.RenderData.Border
+	data.Color = r.fade(data.Color)
 	if data.Color.A <= 0 || (data.Width.Left == 0 && data.Width.Right == 0 && data.Width.Top == 0 && data.Width.Bottom == 0) {
 		return nil
 	}
@@ -1377,13 +1453,18 @@ func (r *Renderer) createBorderTexture(style borderStyle) (*sdl.Texture, error) 
 	if err != nil {
 		return nil, fmt.Errorf("create border texture: %w", err)
 	}
-	if err := texture.SetBlendMode(sdl.BLENDMODE_BLEND); err != nil {
+	// SDL's software renderer run-length encodes a straight-alpha texture,
+	// and its encoded blit leaves every pixel it touches opaque, which
+	// darkens the antialiased edge in a transparent window or opacity layer.
+	// It never encodes a premultiplied one.
+	if err := texture.SetBlendMode(sdl.BLENDMODE_BLEND_PREMULTIPLIED); err != nil {
 		texture.Destroy()
 		return nil, err
 	}
 	return texture, nil
 }
 
+// rasterizeBorder returns style's border in premultiplied RGBA.
 func rasterizeBorder(style borderStyle) []byte {
 	pixels := make([]byte, style.width*style.height*4)
 	shape := newBorderShape(style)
@@ -1393,10 +1474,11 @@ func rasterizeBorder(style borderStyle) []byte {
 			return
 		}
 		offset := (y*style.width + x) * 4
-		pixels[offset] = style.r
-		pixels[offset+1] = style.g
-		pixels[offset+2] = style.b
-		pixels[offset+3] = uint8(math.Round(float64(style.a) * float64(coverage)))
+		alpha := math.Round(float64(style.a) * float64(coverage))
+		pixels[offset] = uint8(math.Round(float64(style.r) * alpha / 255))
+		pixels[offset+1] = uint8(math.Round(float64(style.g) * alpha / 255))
+		pixels[offset+2] = uint8(math.Round(float64(style.b) * alpha / 255))
+		pixels[offset+3] = uint8(alpha)
 	}
 	for y := range style.height {
 		from, to := shape.interior(y)
@@ -1928,6 +2010,7 @@ func (r *Renderer) Close() {
 	r.destroyBorderKits()
 	r.destroyMask()
 	r.destroyImages()
+	r.destroyLayers()
 	if r.engine != nil {
 		r.engine.DestroyRenderer()
 	}

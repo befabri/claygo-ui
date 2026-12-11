@@ -254,7 +254,9 @@ type meshEntry struct {
 	sourcePaths    []MeshPath
 	vertices       []sdl.Vertex
 	indices        []int32
-	lastUsed       uint64
+	// bounds holds the vertices, which may reach outside the box.
+	bounds   pixelBounds
+	lastUsed uint64
 }
 
 // matches reports whether entry holds mesh's geometry for box and exact at
@@ -290,7 +292,7 @@ func (r *Renderer) drawMesh(command claygo.RenderCommand, mesh Mesh) error {
 		entry = &meshEntry{
 			revision: mesh.Revision, box: box, exact: exact, density: density,
 			sourceVertices: mesh.Vertices, sourceIndices: mesh.Indices, sourcePaths: mesh.Paths,
-			vertices: vertices, indices: indices,
+			vertices: vertices, indices: indices, bounds: verticesBounds(vertices),
 		}
 		if mesh.Revision != 0 {
 			r.meshes[command.ID] = entry
@@ -302,8 +304,30 @@ func (r *Renderer) drawMesh(command claygo.RenderCommand, mesh Mesh) error {
 	if len(entry.vertices) == 0 {
 		return nil
 	}
-	if err := r.sdl.RenderGeometry(nil, entry.vertices, entry.indices); err != nil {
+	r.touchLayer(entry.bounds)
+	vertices := entry.vertices
+	if r.faded < 1 {
+		r.fadedVertices = append(r.fadedVertices[:0], vertices...)
+		for i := range r.fadedVertices {
+			r.fadedVertices[i].Color.A *= r.faded
+		}
+		vertices = r.fadedVertices
+	}
+	if err := r.sdl.RenderGeometry(nil, vertices, entry.indices); err != nil {
 		return fmt.Errorf("render custom mesh: %w", err)
 	}
 	return nil
+}
+
+// verticesBounds bounds the pixels triangles through vertices can touch.
+func verticesBounds(vertices []sdl.Vertex) pixelBounds {
+	if len(vertices) == 0 {
+		return pixelBounds{}
+	}
+	bounds := pixelBounds{vertices[0].Position.X, vertices[0].Position.Y, vertices[0].Position.X, vertices[0].Position.Y}
+	for _, vertex := range vertices[1:] {
+		bounds.left, bounds.right = min(bounds.left, vertex.Position.X), max(bounds.right, vertex.Position.X)
+		bounds.top, bounds.bottom = min(bounds.top, vertex.Position.Y), max(bounds.bottom, vertex.Position.Y)
+	}
+	return pixelBounds{bounds.left - 1, bounds.top - 1, bounds.right + 1, bounds.bottom + 1}
 }

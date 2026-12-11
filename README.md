@@ -43,7 +43,8 @@ paths and the system loader. On Windows, loading SDL restricts the process's
 search for DLLs named without a path to the executable's folder and System32.
 In a macOS bundle, sign the bundled libraries and keep library validation on.
 `CLAYGO_UI_REQUIRE_SDL=1` makes tests fail, rather than skip, when SDL does not
-load.
+load. `CLAYGO_UI_GPU_RENDERERS=opengl,opengles2,vulkan go test ./renderer` also
+checks the renderer on those SDL renderers, through SDL's offscreen driver.
 
 | Package | |
 |---|---|

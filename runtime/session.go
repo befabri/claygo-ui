@@ -205,6 +205,12 @@ func (s *session) step(now time.Time, force bool) (action loopAction, wait time.
 				wait = remaining
 			}
 		}
+		// An idle window still frees the opacity layers a fade left.
+		if s.renderer != nil {
+			if trim := s.renderer.TrimLayers(); trim > 0 && (wait == 0 || trim < wait) {
+				wait = trim
+			}
+		}
 		return loopWait, wait, nil
 	}
 	if s.animate && !force && !s.grabReleaseExpired(now) {
