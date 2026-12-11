@@ -1,6 +1,7 @@
 package renderer
 
 import (
+	"image"
 	"os"
 	"runtime"
 	"strings"
@@ -8,14 +9,16 @@ import (
 
 	"github.com/Zyko0/go-sdl3/sdl"
 	"github.com/befabri/claygo"
+	"github.com/befabri/claygo-ui/assets"
 	"github.com/befabri/claygo-ui/internal/sharedlib"
 )
 
 // TestOpacityLayersOnGPURenderers checks what the software renderer cannot
 // show: that a group under a scissor draws where it should where the
-// scissor depends on the target, as with OpenGL. It runs on SDL's offscreen
-// video driver, needing no display, only when CLAYGO_UI_GPU_RENDERERS names
-// SDL render drivers, as in CLAYGO_UI_GPU_RENDERERS=opengl,opengles2,vulkan.
+// scissor depends on the target, as with OpenGL, and that a filtered image
+// keeps clean edges. It runs on SDL's offscreen video driver, needing no
+// display, only when CLAYGO_UI_GPU_RENDERERS names SDL render drivers, as
+// in CLAYGO_UI_GPU_RENDERERS=opengl,opengles2,vulkan.
 func TestOpacityLayersOnGPURenderers(t *testing.T) {
 	drivers := os.Getenv("CLAYGO_UI_GPU_RENDERERS")
 	if drivers == "" {
@@ -118,6 +121,18 @@ func TestOpacityLayersOnGPURenderers(t *testing.T) {
 			}
 			if got := pixel(67, 37); got != [3]uint8{0, 0, 255} {
 				t.Errorf("drawn after the group %v, want blue", got)
+			}
+
+			// White beside clear, stretched: halfway between their centers
+			// the filtered color is white at half alpha, not gray.
+			pixels := image.NewNRGBA(image.Rect(0, 0, 2, 1))
+			copy(pixels.Pix, []uint8{255, 255, 255, 255, 0, 0, 0, 0})
+			pixel = drawn(claygo.RenderCommand{
+				CommandType: claygo.RenderCommandTypeImage, BoundingBox: claygo.BoundingBox{Y: 20, Width: 100, Height: 50},
+				RenderData: claygo.RenderData{Image: claygo.ImageRenderData{ImageData: assets.Image{Pixels: pixels, Opacity: 1}}},
+			})
+			if got := pixel(50, 45); !near(got, [3]uint8{128, 128, 128}, 12) {
+				t.Errorf("a filtered edge %v, want white at half alpha over black", got)
 			}
 		})
 	}

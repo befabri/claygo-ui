@@ -468,6 +468,10 @@ func (s *session) handle(event *sdl.Event, now time.Time) bool {
 	if event.Type == sdl.EVENT_WINDOW_DISPLAY_SCALE_CHANGED {
 		s.system.rescaled = true
 	}
+	if event.Type == sdl.EVENT_RENDER_TARGETS_RESET && s.renderer != nil {
+		s.renderer.TargetsReset()
+		s.dirty = true
+	}
 	if s.dismissing {
 		s.ended = s.ended || handleDismissingEvent(event, &s.policy, keys)
 		return s.ended

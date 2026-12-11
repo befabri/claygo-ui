@@ -22,11 +22,12 @@ func imageGeometry(box claygo.BoundingBox, width, height int, corners claygo.Cor
 	if !cover {
 		box = claygo.BoundingBox{X: imageX, Y: imageY, Width: imageWidth, Height: imageHeight}
 	}
+	// The texture is premultiplied, so alpha scales its colors too.
 	vertex := func(x, y, alpha float32) sdl.Vertex {
 		return sdl.Vertex{
 			Position: sdl.FPoint{X: x, Y: y},
 			TexCoord: sdl.FPoint{X: (x - imageX) / imageWidth, Y: (y - imageY) / imageHeight},
-			Color:    sdl.FColor{R: 1, G: 1, B: 1, A: alpha},
+			Color:    sdl.FColor{R: alpha, G: alpha, B: alpha, A: alpha},
 		}
 	}
 	opacity = max(0, min(1, opacity))

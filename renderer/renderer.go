@@ -685,27 +685,74 @@ func (r *Renderer) drawImage(command claygo.RenderCommand) error {
 	return r.sdl.RenderGeometry(entry.texture, vertices, indices)
 }
 
+// uploadImage makes a texture of pixels, premultiplied, so that linear
+// filtering does not darken an edge with the color of the clear pixels past
+// it. The pixels go up as they are and the renderer premultiplies them, so
+// a large image costs the render thread no more than its upload.
 func (r *Renderer) uploadImage(pixels *image.NRGBA) (*imageEntry, error) {
 	width, height := pixels.Bounds().Dx(), pixels.Bounds().Dy()
-	surface, err := sdl.CreateSurfaceFrom(width, height, sdl.PIXELFORMAT_RGBA32, pixels.Pix, pixels.Stride)
+	// SDL's software renderer run-length encodes a static texture, and its
+	// encoded blit leaves every pixel it touches opaque; a streaming one it
+	// leaves alone.
+	straight, err := r.sdl.CreateTexture(sdl.PIXELFORMAT_RGBA32, sdl.TEXTUREACCESS_STREAMING, width, height)
 	if err != nil {
 		return nil, err
 	}
-	texture, err := r.sdl.CreateTextureFromSurface(surface)
-	surface.Destroy()
-	runtime.KeepAlive(pixels.Pix)
+	defer straight.Destroy()
+	start := pixels.PixOffset(pixels.Rect.Min.X, pixels.Rect.Min.Y)
+	if err := straight.Update(nil, pixels.Pix[start:], int32(pixels.Stride)); err != nil {
+		return nil, err
+	}
+	if err := straight.SetBlendMode(sdl.BLENDMODE_BLEND); err != nil {
+		return nil, err
+	}
+	if err := straight.SetScaleMode(sdl.SCALEMODE_NEAREST); err != nil {
+		return nil, err
+	}
+	texture, err := r.sdl.CreateTexture(sdl.PIXELFORMAT_ARGB8888, sdl.TEXTUREACCESS_TARGET, width, height)
 	if err != nil {
 		return nil, err
 	}
-	if err := texture.SetBlendMode(sdl.BLENDMODE_BLEND); err != nil {
-		texture.Destroy()
-		return nil, err
+	err = r.premultiplyInto(texture, straight)
+	if err == nil {
+		err = texture.SetBlendMode(sdl.BLENDMODE_BLEND_PREMULTIPLIED)
 	}
-	if err := texture.SetScaleMode(sdl.SCALEMODE_LINEAR); err != nil {
+	if err == nil {
+		err = texture.SetScaleMode(sdl.SCALEMODE_LINEAR)
+	}
+	if err != nil {
 		texture.Destroy()
 		return nil, err
 	}
 	return &imageEntry{texture: texture, width: width, height: height}, nil
+}
+
+// premultiplyInto draws straight onto target, cleared, blending with
+// straight alpha, which leaves target holding its colors premultiplied by
+// their alpha. Drawing then goes back to the target and clip it was on.
+func (r *Renderer) premultiplyInto(target, straight *sdl.Texture) error {
+	previous, clip, clipped := r.sdl.RenderTarget(), r.clip, r.clipped
+	if err := r.switchTarget(target, sdl.Rect{}, false); err != nil {
+		return err
+	}
+	err := r.sdl.SetDrawColor(0, 0, 0, 0)
+	if err == nil {
+		err = r.sdl.Clear()
+	}
+	if err == nil {
+		err = r.sdl.RenderTexture(straight, nil, nil)
+	}
+	if restore := r.switchTarget(previous, clip, clipped); err == nil {
+		err = restore
+	}
+	return err
+}
+
+// TargetsReset drops what lives in render targets after SDL reports that
+// their contents are lost, as Direct3D 9 does: the images, which are drawn
+// again from their pixels or files.
+func (r *Renderer) TargetsReset() {
+	r.destroyImages()
 }
 
 func (r *Renderer) startImageWorkers() {
