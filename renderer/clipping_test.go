@@ -122,7 +122,14 @@ func TestRenderClipStackMatchesPixelsAndRecoversAfterMalformedFrames(t *testing.
 			}
 		})
 	}
-	for _, malformed := range [][]claygo.RenderCommand{{end}, {start(outer), fill(full, red)}} {
+	// A truncated list's open scissors close with it.
+	if err := renderer.Render(claygo.RenderCommandArray{Commands: []claygo.RenderCommand{start(outer), fill(full, red)}}); err != nil {
+		t.Fatalf("truncated clip stack: %v", err)
+	}
+	if pixels := surface.Pixels(); pixels[0] != 0 || pixels[(20*int(surface.Pitch))+20*4] != 255 {
+		t.Fatal("truncated clip stack drew outside its scissor, or nothing inside it")
+	}
+	for _, malformed := range [][]claygo.RenderCommand{{end}, {start(outer), fill(full, red), end, end}} {
 		if err := renderer.Render(claygo.RenderCommandArray{Commands: malformed}); err == nil {
 			t.Fatal("malformed clip stack succeeded")
 		}

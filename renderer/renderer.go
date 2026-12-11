@@ -584,12 +584,10 @@ func (r *Renderer) draw(commands claygo.RenderCommandArray) (renderErr error) {
 			}
 		}
 	}
-	// A truncated list leaves groups open; they are composited.
+	// A truncated list leaves groups and scissors open: the groups are
+	// composited and the scissors closed.
 	if err := r.endLayers(); err != nil {
 		return err
-	}
-	if len(clipStack) != 0 {
-		return fmt.Errorf("unbalanced render clip start: %d remaining", len(clipStack))
 	}
 	if err := r.setRenderClip(sdl.Rect{}, false); err != nil {
 		return err
