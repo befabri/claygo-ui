@@ -149,6 +149,9 @@ type imageEntry struct {
 	lastUsed uint64
 	failed   bool
 	queued   bool
+	// pixelated is the texture's scale mode. SDL records the mode with each
+	// queued draw, so one texture serves both modes even within a frame.
+	pixelated bool
 }
 
 type imageKey struct {
@@ -578,6 +581,16 @@ func (r *Renderer) drawImage(command claygo.RenderCommand) error {
 			}
 		}
 		return r.roundedRect(command.BoundingBox, claygo.UniformCornerRadius(8), claygo.RGBA(53, 61, 91, 180))
+	}
+	if entry.pixelated != handle.Pixelated {
+		mode := sdl.SCALEMODE_LINEAR
+		if handle.Pixelated {
+			mode = sdl.SCALEMODE_NEAREST
+		}
+		if err := entry.texture.SetScaleMode(mode); err != nil {
+			return err
+		}
+		entry.pixelated = handle.Pixelated
 	}
 
 	box := r.scale.boundingBox(command.BoundingBox)
