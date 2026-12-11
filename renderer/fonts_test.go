@@ -12,6 +12,7 @@ import (
 
 	"github.com/Zyko0/go-sdl3/sdl"
 	"github.com/Zyko0/go-sdl3/ttf"
+	"github.com/befabri/claygo-ui/internal/sdltest"
 )
 
 func clearFontOverrides(t *testing.T) {
@@ -154,11 +155,7 @@ func TestFontconfigHonorsUserConfiguration(t *testing.T) {
 
 func initFontTest(t *testing.T) {
 	t.Helper()
-	loaded := slices.ContainsFunc([]string{os.Getenv("SDL3_LIBRARY"), "libSDL3.so.0", "libSDL3.so"},
-		func(path string) bool { return path != "" && sdl.LoadLibrary(path) == nil })
-	if !loaded {
-		t.Skip("SDL3 unavailable")
-	}
+	sdltest.LoadSDL(t)
 	if err := sdl.Init(0); err != nil {
 		t.Fatal(err)
 	}
@@ -167,9 +164,7 @@ func initFontTest(t *testing.T) {
 		_ = sdl.CloseLibrary()
 		runtime.UnlockOSThread()
 	})
-	if err := ttf.LoadLibrary(ttf.Path()); err != nil {
-		t.Skipf("SDL3_ttf unavailable: %v", err)
-	}
+	sdltest.LoadTTF(t)
 	if err := ttf.Init(); err != nil {
 		t.Fatal(err)
 	}

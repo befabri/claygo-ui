@@ -33,11 +33,10 @@ func StartHeadless() (stop func(), err error) {
 		_ = sdl.CloseLibrary()
 		return nil, fmt.Errorf("initialize SDL3: %w", err)
 	}
-	if err := ttf.LoadLibrary(ttf.Path()); err != nil {
-		goruntime.UnlockOSThread()
+	if err := loadTTF(); err != nil {
 		sdl.Quit()
 		_ = sdl.CloseLibrary()
-		return nil, fmt.Errorf("load SDL3_ttf shared library: %w", err)
+		return nil, err
 	}
 	if err := ttf.Init(); err != nil {
 		_ = ttf.CloseLibrary()

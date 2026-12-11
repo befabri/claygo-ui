@@ -276,8 +276,8 @@ func Run(options Options, application Application) (result error) {
 	})
 	// Join before SDL teardown because cancellation may still choose the wakeup case.
 	defer stopShutdownWatch()
-	if err := ttf.LoadLibrary(ttf.Path()); err != nil {
-		return fmt.Errorf("load SDL3_ttf shared library: %w", err)
+	if err := loadTTF(); err != nil {
+		return err
 	}
 	defer ttf.CloseLibrary()
 	if err := ttf.Init(); err != nil {
@@ -568,24 +568,4 @@ func handleEvent(inputState *input.State, event *sdl.Event, policy *windowEventP
 		dirty = true
 	}
 	return quit, dirty
-}
-
-func loadSDL() error {
-	candidates := []string{os.Getenv("SDL3_LIBRARY"), "libSDL3.so.0", "libSDL3.so"}
-	var lastErr error
-	for _, candidate := range candidates {
-		if candidate == "" {
-			continue
-		}
-		if err := sdl.LoadLibrary(candidate); err == nil {
-			if err := bindSDLSystem(candidate); err != nil {
-				_ = sdl.CloseLibrary()
-				return err
-			}
-			return nil
-		} else {
-			lastErr = err
-		}
-	}
-	return fmt.Errorf("load SDL3 shared library: %w", lastErr)
 }

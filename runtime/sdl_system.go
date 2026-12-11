@@ -8,6 +8,7 @@ import (
 	"unsafe"
 
 	"github.com/Zyko0/go-sdl3/sdl"
+	puregogen "github.com/Zyko0/purego-gen"
 	"github.com/befabri/claygo-ui/input"
 	"github.com/ebitengine/purego"
 )
@@ -34,7 +35,7 @@ func bindSDLSystem(path string) error {
 	sdlSystem.setPrimarySelectionText, sdlSystem.getPrimarySelectionText = nil, nil
 	sdlSystem.free, sdlSystem.getError, sdlSystem.clearError, sdlSystem.showOpenFolderDialog = nil, nil, nil, nil
 	sdlSystem.published = ""
-	library, err := purego.Dlopen(path, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	library, err := puregogen.OpenLibrary(path)
 	if err != nil {
 		return fmt.Errorf("open %s for its system functions: %w", path, err)
 	}
@@ -50,7 +51,7 @@ func bindSDLSystem(path string) error {
 // bindSDLFunction binds name into function, which stays nil when the library
 // lacks the symbol.
 func bindSDLFunction[F any](function *F, library uintptr, name string) {
-	if _, err := purego.Dlsym(library, name); err != nil {
+	if _, err := puregogen.OpenSymbol(library, name); err != nil {
 		return
 	}
 	purego.RegisterLibFunc(function, library, name)

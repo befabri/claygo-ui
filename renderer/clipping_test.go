@@ -1,12 +1,12 @@
 package renderer
 
 import (
-	"os"
 	"runtime"
 	"testing"
 
 	"github.com/Zyko0/go-sdl3/sdl"
 	"github.com/befabri/claygo"
+	"github.com/befabri/claygo-ui/internal/sdltest"
 )
 
 func TestClipAxesUseOnlyTheirDeclaredDimension(t *testing.T) {
@@ -32,16 +32,7 @@ func TestClipAxesUseOnlyTheirDeclaredDimension(t *testing.T) {
 func TestRenderClipStackMatchesPixelsAndRecoversAfterMalformedFrames(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	loaded := false
-	for _, path := range []string{os.Getenv("SDL3_LIBRARY"), sdl.Path()} {
-		if path != "" && sdl.LoadLibrary(path) == nil {
-			loaded = true
-			break
-		}
-	}
-	if !loaded {
-		t.Skip("SDL3 unavailable")
-	}
+	sdltest.LoadSDL(t)
 	defer sdl.CloseLibrary()
 	if err := sdl.Init(0); err != nil {
 		t.Fatal(err)

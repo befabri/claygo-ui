@@ -14,6 +14,7 @@ import (
 	"github.com/befabri/claygo"
 	"github.com/befabri/claygo-ui/clock"
 	"github.com/befabri/claygo-ui/input"
+	"github.com/befabri/claygo-ui/internal/sdltest"
 	"github.com/befabri/claygo-ui/uibench"
 )
 
@@ -38,11 +39,12 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// requireHeadless skips when SDL or the pinned fonts are unavailable.
+// requireHeadless skips, or fails as sdltest decides, when SDL or the pinned
+// fonts are unavailable.
 func requireHeadless(t *testing.T) {
 	t.Helper()
 	if headlessErr != nil {
-		t.Skipf("headless SDL unavailable: %v", headlessErr)
+		sdltest.Unavailable(t, "headless SDL", headlessErr)
 	}
 	uibench.RequirePinnedFonts(t)
 	uibench.SetFontEnvironment(t.Setenv)
