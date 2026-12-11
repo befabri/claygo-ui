@@ -357,7 +357,7 @@ func Run(options Options, application Application) (result error) {
 		return err
 	}
 	defer func() { result = errors.Join(result, record.close()) }()
-	host := sdlHost{window: window, renderer: sdlRenderer, cursors: make(map[sdl.SystemCursor]*sdl.Cursor)}
+	host := sdlHost{window: window, renderer: sdlRenderer, cursors: newCursorCache(window)}
 	defer host.destroyCursors()
 	s := newSession(sessionConfig{
 		options: options, app: application, host: host,
@@ -438,8 +438,7 @@ func Run(options Options, application Application) (result error) {
 type sdlHost struct {
 	window   *sdl.Window
 	renderer *sdl.Renderer
-	// cursors holds the system cursors SetCursor made, by shape.
-	cursors map[sdl.SystemCursor]*sdl.Cursor
+	cursors  *cursorCache
 }
 
 func (h sdlHost) Size() (int32, int32, error)             { return h.window.Size() }

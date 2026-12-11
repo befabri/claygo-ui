@@ -38,6 +38,9 @@ type pickedFolder struct {
 type systemRequests struct {
 	cursor input.Cursor
 	title  string
+	// rescaled is set when the display scale changes, for the cursor to
+	// be shown again at the new scale.
+	rescaled bool
 
 	mu     sync.Mutex
 	picked []pickedFolder
@@ -98,8 +101,8 @@ func (s *session) applySystem(frame *Frame) error {
 			s.warn("set window title: %v", err)
 		}
 	}
-	if cursor := s.input.Cursor(); cursor != s.system.cursor {
-		s.system.cursor = cursor
+	if cursor := s.input.Cursor(); cursor != s.system.cursor || s.system.rescaled {
+		s.system.cursor, s.system.rescaled = cursor, false
 		if err := s.host.SetCursor(cursor); err != nil {
 			s.warn("set cursor: %v", err)
 		}

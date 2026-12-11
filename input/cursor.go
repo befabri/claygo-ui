@@ -29,6 +29,11 @@ const (
 	CursorResizeNW
 	CursorResizeSE
 	CursorResizeSW
+	// CursorZoomIn and CursorZoomOut magnify and shrink, as over an image.
+	// They come from the user's cursor theme where there is one, else
+	// claygo-ui draws them.
+	CursorZoomIn
+	CursorZoomOut
 	// CursorCount is the number of shapes.
 	CursorCount
 )

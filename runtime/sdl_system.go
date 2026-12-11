@@ -144,27 +144,25 @@ func cString(pointer unsafe.Pointer) string {
 	return string(unsafe.Slice((*byte)(pointer), length))
 }
 
-// SetCursor shows the system cursor for cursor, creating each shape once.
+// SetCursor shows SDL's system cursor for cursor or, for a shape SDL lacks,
+// one made from images, else the default arrow. Each is created once.
 func (h sdlHost) SetCursor(cursor input.Cursor) error {
-	shape := systemCursors[cursor]
-	created := h.cursors[shape]
-	if created == nil {
-		var err error
-		if created, err = sdl.CreateSystemCursor(shape); err != nil {
-			return err
-		}
-		h.cursors[shape] = created
+	if themeCursorNames[cursor] == "" {
+		return h.cursors.showSystem(systemCursors[cursor])
 	}
-	return sdl.SetCursor(created)
+	scale, err := h.window.DisplayScale()
+	if err != nil || !(scale > 0) {
+		scale = 1
+	}
+	made, err := h.cursors.madeFor(cursor, scale)
+	if made == nil {
+		return errors.Join(err, h.cursors.showSystem(sdl.SYSTEM_CURSOR_DEFAULT))
+	}
+	return errors.Join(err, sdl.SetCursor(made))
 }
 
 // destroyCursors frees the cursors SetCursor made.
-func (h sdlHost) destroyCursors() {
-	for shape, cursor := range h.cursors {
-		cursor.Destroy()
-		delete(h.cursors, shape)
-	}
-}
+func (h sdlHost) destroyCursors() { h.cursors.destroy() }
 
 var systemCursors = [input.CursorCount]sdl.SystemCursor{
 	input.CursorDefault:    sdl.SYSTEM_CURSOR_DEFAULT,

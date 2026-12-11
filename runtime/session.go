@@ -459,6 +459,9 @@ func (s *session) draw(now time.Time) error {
 func (s *session) handle(event *sdl.Event, now time.Time) bool {
 	keys := s.enterKeys(event)
 	s.record.write(event, now, keys)
+	if event.Type == sdl.EVENT_WINDOW_DISPLAY_SCALE_CHANGED {
+		s.system.rescaled = true
+	}
 	if s.dismissing {
 		s.ended = s.ended || handleDismissingEvent(event, &s.policy, keys)
 		return s.ended
