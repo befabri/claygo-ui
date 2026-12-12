@@ -733,6 +733,22 @@ func TestBatchedPointerEventsKeepTheirPlaces(t *testing.T) {
 		t.Error("DragPoint outlived the frame of the release")
 	}
 
+	// A middle press held while the pointer moves, as to pan, then let go.
+	button(sdl.EVENT_MOUSE_BUTTON_DOWN, sdl.BUTTON_MIDDLE, 1, 30)
+	frame()
+	move(80)
+	if at, held := state.MiddlePress("target"); !held || at.X != 30 {
+		t.Errorf("MiddlePress = %v, %v; want held since 30", at, held)
+	}
+	if _, held := state.MiddlePress("other"); held {
+		t.Error("MiddlePress held on an element it did not go down on")
+	}
+	button(sdl.EVENT_MOUSE_BUTTON_UP, sdl.BUTTON_MIDDLE, 1, 80)
+	if _, held := state.MiddlePress("target"); held {
+		t.Error("MiddlePress held after the release")
+	}
+	frame()
+
 	// A middle click, then the pointer moves on.
 	button(sdl.EVENT_MOUSE_BUTTON_DOWN, sdl.BUTTON_MIDDLE, 1, 30)
 	button(sdl.EVENT_MOUSE_BUTTON_UP, sdl.BUTTON_MIDDLE, 1, 30)

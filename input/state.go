@@ -49,6 +49,8 @@ type State struct {
 	// middleAt and secondaryAt are where this frame's middle and secondary
 	// clicks were let go, which later motion in the batch does not move.
 	middleAt, secondaryAt claygo.Vector2
+	// middlePressAt is where the held middle button went down.
+	middlePressAt claygo.Vector2
 	// secondaryPressed is what this frame's secondary press went down on,
 	// at secondaryPressAt, and secondaryReleased what the secondary button
 	// was let go over, wherever it went down.
@@ -512,6 +514,15 @@ func (s *State) PressStarted(id string) bool {
 
 func (s *State) SecondaryClicked(id string) bool { return s.secondaryClicked == id }
 
+// MiddlePress reports whether the middle button went down on id and is
+// still held, and where it went down, as for panning a view by dragging it.
+func (s *State) MiddlePress(id string) (claygo.Vector2, bool) {
+	if id == "" || s.middleArmed != id {
+		return claygo.Vector2{}, false
+	}
+	return s.middlePressAt, true
+}
+
 // MiddleClick reports a middle-button click on id, which pastes the
 // primary selection on Linux, and where it was let go.
 func (s *State) MiddleClick(id string) (claygo.Vector2, bool) {
@@ -761,7 +772,7 @@ func (s *State) Handle(event *sdl.Event) (quit, dirty bool) {
 			}
 			dirty = dirty || next != ""
 		} else if button.Button == uint8(sdl.BUTTON_MIDDLE) {
-			s.middleArmed = next
+			s.middleArmed, s.middlePressAt = next, s.pointer
 			dirty = dirty || next != ""
 		}
 	case sdl.EVENT_MOUSE_BUTTON_UP:
