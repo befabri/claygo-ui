@@ -191,7 +191,7 @@ func parseXcursor(data []byte) ([]cursorPicture, error) {
 		}
 		size, position := le.Uint32(entry[4:]), le.Uint32(entry[8:])
 		if positions[position] {
-			return nil, fmt.Errorf("Xcursor images share the chunk at %d", position)
+			return nil, fmt.Errorf("shared Xcursor image chunk at %d", position)
 		}
 		positions[position] = true
 		if sizes[size] {
@@ -234,7 +234,7 @@ func parseXcursorImage(data []byte, position, budget uint64) (cursorPicture, err
 		return cursorPicture{}, errors.New("truncated Xcursor image")
 	}
 	if uint64(width)*uint64(height)*4 > budget {
-		return cursorPicture{}, errors.New("Xcursor images overlap")
+		return cursorPicture{}, errors.New("overlapping Xcursor images")
 	}
 	pixels := chunk[header:]
 	picture := image.NewNRGBA(image.Rect(0, 0, int(width), int(height)))
