@@ -48,7 +48,7 @@ func TestPixelScaleMapsLogicalEdgesToPhysicalPixels(t *testing.T) {
 
 func TestRoundedRectCenterFillsDoNotOverlap(t *testing.T) {
 	box := sdl.FRect{X: 11, Y: 17, W: 113, H: 71}
-	fills := roundedRectCenterFills(box, 13)
+	fills := new(Renderer).roundedRectCenterFills(box, 13)
 	if len(fills) != 3 {
 		t.Fatalf("center fills = %#v", fills)
 	}
@@ -430,7 +430,7 @@ func TestRasterizeBorderProducesInsetRoundedRing(t *testing.T) {
 		left: 1, right: 1, top: 1, bottom: 1,
 		r: 130, g: 163, b: 235, a: 255,
 	}
-	pixels := rasterizeBorder(style)
+	pixels := new(Renderer).rasterizeBorder(style)
 	alphaAt := func(x, y int) uint8 { return pixels[(y*style.width+x)*4+3] }
 	if got := alphaAt(0, 0); got != 0 {
 		t.Fatalf("outer corner alpha = %d, want transparent", got)
@@ -452,7 +452,7 @@ func TestRasterizeBorderHonorsPerSideWidths(t *testing.T) {
 		left: 2, right: 3, top: 1, bottom: 4,
 		r: 10, g: 20, b: 30, a: 200,
 	}
-	pixels := rasterizeBorder(style)
+	pixels := new(Renderer).rasterizeBorder(style)
 	alphaAt := func(x, y int) uint8 { return pixels[(y*style.width+x)*4+3] }
 	for _, point := range [][2]int{{0, 5}, {1, 5}, {7, 5}, {8, 5}, {9, 5}, {5, 0}, {5, 6}, {5, 7}, {5, 8}, {5, 9}} {
 		if got := alphaAt(point[0], point[1]); got != style.a {
@@ -716,7 +716,7 @@ func TestBorderKitAssemblesTheFullRing(t *testing.T) {
 		if kitStyle.width != test.kitWidth || kitStyle.height != test.kitHeight {
 			t.Fatalf("kit for %+v is %dx%d, want %dx%d", style, kitStyle.width, kitStyle.height, test.kitWidth, test.kitHeight)
 		}
-		kit := rasterizeBorder(kitStyle)
+		kit := new(Renderer).rasterizeBorder(kitStyle)
 		got := make([]byte, style.width*style.height*4)
 		box := claygo.BoundingBox{Width: float32(style.width), Height: float32(style.height)}
 		pieces, count := borderKitPieces(box, key, corner)
@@ -732,7 +732,7 @@ func TestBorderKitAssemblesTheFullRing(t *testing.T) {
 				}
 			}
 		}
-		if want := rasterizeBorder(style); !bytes.Equal(got, want) {
+		if want := new(Renderer).rasterizeBorder(style); !bytes.Equal(got, want) {
 			for index := range len(got) / 4 {
 				if !bytes.Equal(got[index*4:index*4+4], want[index*4:index*4+4]) {
 					t.Fatalf("kit for %+v differs at (%d, %d): got %v, want %v", style, index%style.width, index/style.width, got[index*4:index*4+4], want[index*4:index*4+4])
@@ -807,5 +807,54 @@ func TestClipBorderPieceTrimsStretchedEdgesWithoutRescalingTheirSource(t *testin
 	}
 	if _, visible = clipBorderPiece(outside, clip); visible {
 		t.Fatal("a piece below the clip was kept")
+	}
+}
+
+func TestCirclePixelsMatchRadialCoverage(t *testing.T) {
+	var r Renderer
+	for _, diameter := range []int{1, 5, 24, 53, 9} {
+		size := diameter * shapeScale
+		radius := float64(size) / 2
+		for _, alpha := range []uint8{255, 117, 0} {
+			pixels := r.circlePixels(cornerKey{diameter: diameter, r: 12, g: 34, b: 56, a: alpha})
+			for y := range size {
+				for x := range size {
+					distance := math.Hypot(float64(x)+.5-radius, float64(y)+.5-radius)
+					coverage := max(0, min(1, .5-(distance-radius)))
+					want := [4]byte{12, 34, 56, uint8(math.Round(float64(alpha) * coverage))}
+					if got := [4]byte(pixels[(y*size+x)*4:]); got != want {
+						t.Fatalf("diameter %d at (%d,%d) = %v, want %v", diameter, x, y, got, want)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestShapeBufferReuse(t *testing.T) {
+	var r Renderer
+	circle := r.circlePixels(cornerKey{diameter: 20, r: 255, a: 255})
+	style := borderStyle{
+		width: 45, height: 36, topLeft: 9, bottomRight: 7,
+		left: 2, top: 1, right: 3, bottom: 1, g: 128, a: 177,
+	}
+	border := r.rasterizeBorder(style)
+	if &circle[0] != &border[0] || !bytes.Equal(border, new(Renderer).rasterizeBorder(style)) {
+		t.Fatal("border did not reuse the circle buffer cleanly")
+	}
+	if large := r.shapeBuffer(maxShapeBytes + 1); len(large) != maxShapeBytes+1 || &r.shapePixels[0] != &circle[0] {
+		t.Fatal("an oversized texture displaced the reusable buffer")
+	}
+}
+
+func BenchmarkShapeRasterization(b *testing.B) {
+	var r Renderer
+	circle := cornerKey{diameter: 40, r: 210, b: 120, a: 194}
+	border := borderStyle{width: 86, height: 40, topLeft: 8, topRight: 8, bottomLeft: 8, bottomRight: 8, left: 1, right: 1, top: 1, bottom: 1, a: 255}
+	r.circlePixels(circle)
+	b.ReportAllocs()
+	for b.Loop() {
+		r.circlePixels(circle)
+		r.rasterizeBorder(border)
 	}
 }

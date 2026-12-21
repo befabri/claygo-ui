@@ -33,6 +33,10 @@ import (
 
 const shapeScale = 4
 
+// Keep room for a supersampled circle up to 128 physical pixels across.
+// Larger shapes use a temporary buffer for the duration of their upload.
+const maxShapeBytes = 1 << 20
+
 const (
 	maxIconFileSize   = 16 << 20
 	maxIconDimension  = 4096
@@ -207,6 +211,11 @@ type Renderer struct {
 	wakeMu         sync.RWMutex
 	wake           func()
 	scale          pixelScale
+	// SDL consumes these rectangles and texture uploads synchronously.
+	centerFills        [3]sdl.FRect
+	cornerSources      [4]sdl.FRect
+	cornerDestinations [4]sdl.FRect
+	shapePixels        []byte
 	// clip is the scissor in force while commands are drawn; pieces that
 	// stretch a texel are trimmed to it here rather than left to SDL.
 	clip        sdl.Rect
@@ -1203,8 +1212,8 @@ func (r *Renderer) roundedRect(logicalBox claygo.BoundingBox, corners claygo.Cor
 		return err
 	}
 	physicalBox := sdl.FRect{X: box.X, Y: box.Y, W: box.Width, H: box.Height}
-	for _, fill := range roundedRectCenterFills(physicalBox, radius) {
-		if err := r.sdl.RenderFillRect(new(fill)); err != nil {
+	if fills := r.roundedRectCenterFills(physicalBox, radius); len(fills) > 0 {
+		if err := r.sdl.RenderFillRects(fills); err != nil {
 			return err
 		}
 	}
@@ -1223,20 +1232,20 @@ func (r *Renderer) roundedRect(logicalBox claygo.BoundingBox, corners claygo.Cor
 	entry.lastUsed = r.frame
 
 	halfSource := float32(diameter*shapeScale) / 2
-	sources := [4]sdl.FRect{
+	r.cornerSources = [4]sdl.FRect{
 		{X: 0, Y: 0, W: halfSource, H: halfSource},
 		{X: halfSource, Y: 0, W: halfSource, H: halfSource},
 		{X: 0, Y: halfSource, W: halfSource, H: halfSource},
 		{X: halfSource, Y: halfSource, W: halfSource, H: halfSource},
 	}
-	destinations := [4]sdl.FRect{
+	r.cornerDestinations = [4]sdl.FRect{
 		{X: box.X, Y: box.Y, W: radius, H: radius},
 		{X: box.X + box.Width - radius, Y: box.Y, W: radius, H: radius},
 		{X: box.X, Y: box.Y + box.Height - radius, W: radius, H: radius},
 		{X: box.X + box.Width - radius, Y: box.Y + box.Height - radius, W: radius, H: radius},
 	}
-	for i := range sources {
-		if err := r.sdl.RenderTexture(entry.texture, &sources[i], &destinations[i]); err != nil {
+	for i := range r.cornerSources {
+		if err := r.sdl.RenderTexture(entry.texture, &r.cornerSources[i], &r.cornerDestinations[i]); err != nil {
 			return err
 		}
 	}
@@ -1244,10 +1253,10 @@ func (r *Renderer) roundedRect(logicalBox claygo.BoundingBox, corners claygo.Cor
 }
 
 // roundedRectCenterFills avoids overlapping translucent fills, which would darken intersections.
-func roundedRectCenterFills(box sdl.FRect, radius float32) []sdl.FRect {
+func (r *Renderer) roundedRectCenterFills(box sdl.FRect, radius float32) []sdl.FRect {
 	middleWidth := max(float32(0), box.W-2*radius)
 	middleHeight := max(float32(0), box.H-2*radius)
-	fills := make([]sdl.FRect, 0, 3)
+	fills := r.centerFills[:0]
 	if middleHeight > 0 {
 		fills = append(fills, sdl.FRect{X: box.X, Y: box.Y + radius, W: box.W, H: middleHeight})
 	}
@@ -1487,7 +1496,7 @@ func borderKitPieces(box claygo.BoundingBox, key borderKitKey, corner int) ([9]b
 }
 
 func (r *Renderer) createBorderTexture(style borderStyle) (*sdl.Texture, error) {
-	pixels := rasterizeBorder(style)
+	pixels := r.rasterizeBorder(style)
 	surface, err := sdl.CreateSurfaceFrom(style.width, style.height, sdl.PIXELFORMAT_RGBA32, pixels, style.width*4)
 	if err != nil {
 		return nil, fmt.Errorf("create border surface: %w", err)
@@ -1509,9 +1518,22 @@ func (r *Renderer) createBorderTexture(style borderStyle) (*sdl.Texture, error) 
 	return texture, nil
 }
 
+// shapeBuffer lends the next shape its upload buffer until the next call.
+// Callers must overwrite every pixel or clear the buffer before painting.
+func (r *Renderer) shapeBuffer(size int) []byte {
+	if size > maxShapeBytes {
+		return make([]byte, size)
+	}
+	if cap(r.shapePixels) < size {
+		r.shapePixels = make([]byte, size)
+	}
+	return r.shapePixels[:size]
+}
+
 // rasterizeBorder returns style's border in premultiplied RGBA.
-func rasterizeBorder(style borderStyle) []byte {
-	pixels := make([]byte, style.width*style.height*4)
+func (r *Renderer) rasterizeBorder(style borderStyle) []byte {
+	pixels := r.shapeBuffer(style.width * style.height * 4)
+	clear(pixels) // The hollow interior and transparent corners are skipped below.
 	shape := newBorderShape(style)
 	paint := func(x, y int) {
 		coverage := shape.coverage(x, y)
@@ -1866,37 +1888,42 @@ func maskSurfaceStrips(pixels []byte, width, height, stripHeight int, radius flo
 
 // circlePixels rasterizes the filled circle a rounded rectangle's corners
 // are cut from, at shapeScale times its diameter.
-func circlePixels(key cornerKey) []byte {
+func (r *Renderer) circlePixels(key cornerKey) []byte {
 	size := key.diameter * shapeScale
-	pixels := make([]byte, size*size*4)
+	pixels := r.shapeBuffer(size * size * 4)
 	radius := float64(size) / 2
 	// Only the pixels within one of the edge are partly covered; the rest
 	// are decided by their squared distance, without the square root.
 	inside, outside := max(0, radius-1), radius+1
 	inside, outside = inside*inside, outside*outside
-	for y := range size {
-		for x := range size {
-			dx, dy := float64(x)+0.5-radius, float64(y)+0.5-radius
-			offset := (y*size + x) * 4
-			pixels[offset] = key.r
-			pixels[offset+1] = key.g
-			pixels[offset+2] = key.b
+	// Reflect one quadrant about the pixel centre of the supersampled disc.
+	stride := size * 4
+	for y := range (size + 1) / 2 {
+		row := pixels[y*stride : (y+1)*stride]
+		dy := float64(y) + 0.5 - radius
+		for x := range (size + 1) / 2 {
+			dx := float64(x) + 0.5 - radius
+			var alpha uint8
 			switch squared := dx*dx + dy*dy; {
 			case squared <= inside:
-				pixels[offset+3] = key.a
+				alpha = key.a
 			case squared >= outside:
 			default:
 				coverage := math.Max(0, math.Min(1, 0.5-(math.Hypot(dx, dy)-radius)))
-				pixels[offset+3] = uint8(math.Round(float64(key.a) * coverage))
+				alpha = uint8(math.Round(float64(key.a) * coverage))
 			}
+			pixel := [4]byte{key.r, key.g, key.b, alpha}
+			copy(row[x*4:], pixel[:])
+			copy(row[(size-1-x)*4:], pixel[:])
 		}
+		copy(pixels[(size-1-y)*stride:], row)
 	}
 	return pixels
 }
 
 func (r *Renderer) createCircleTexture(key cornerKey) (*sdl.Texture, error) {
 	size := key.diameter * shapeScale
-	pixels := circlePixels(key)
+	pixels := r.circlePixels(key)
 	surface, err := sdl.CreateSurfaceFrom(size, size, sdl.PIXELFORMAT_RGBA32, pixels, size*4)
 	if err != nil {
 		return nil, fmt.Errorf("create rounded-corner surface: %w", err)
@@ -2051,6 +2078,7 @@ func (r *Renderer) Close() {
 	r.imageWorkers.Wait()
 	r.destroyTexts()
 	r.destroyCorners()
+	r.shapePixels = nil
 	r.destroyBorders()
 	r.destroyBorderKits()
 	r.destroyMask()
