@@ -3,7 +3,6 @@ package renderer
 import (
 	"fmt"
 	"math"
-	"slices"
 
 	"github.com/Zyko0/go-sdl3/sdl"
 	"github.com/befabri/claygo"
@@ -50,16 +49,35 @@ type MeshPath struct {
 // so a sharp turn does not spike.
 const strokeMiterLimit float32 = 4
 
-// meshGeometry returns mesh's triangles in box, the element's box rounded
+// Reuse the storage of a moving or recoloured mesh. Matching capacity
+// exactly lets a smaller replacement shed a large mesh's buffers.
+func meshBuffer[T any](old []T, size, extra int) []T {
+	if cap(old) == size+extra {
+		return old[:size]
+	}
+	return make([]T, size, size+extra)
+}
+
+// geometry returns mesh's triangles in box, the element's box rounded
 // to whole pixels, and its paths in exact, the element's box in pixels.
-func meshGeometry(mesh Mesh, box, exact claygo.BoundingBox, density float32) ([]sdl.Vertex, []int32, error) {
+// Validate the input before overwriting any of the previous geometry.
+func (entry *meshEntry) geometry(mesh Mesh, box, exact claygo.BoundingBox, density float32) ([]sdl.Vertex, []int32, error) {
 	if len(mesh.Vertices) == 0 && len(mesh.Paths) == 0 {
 		return nil, nil, nil
 	}
 	if len(mesh.Indices) == 0 && len(mesh.Vertices)%3 != 0 {
 		return nil, nil, fmt.Errorf("unindexed mesh has %d vertices; want triangle triples", len(mesh.Vertices))
 	}
-	vertices := make([]sdl.Vertex, len(mesh.Vertices))
+	for _, index := range mesh.Indices {
+		if index < 0 || int(index) >= len(mesh.Vertices) {
+			return nil, nil, fmt.Errorf("mesh index %d is outside %d vertices", index, len(mesh.Vertices))
+		}
+	}
+	if len(mesh.Indices)%3 != 0 {
+		return nil, nil, fmt.Errorf("mesh has %d indices; want triangle triples", len(mesh.Indices))
+	}
+	extraVertices, extraIndices, longest := pathCapacity(mesh.Paths, density)
+	vertices := meshBuffer(entry.vertices, len(mesh.Vertices), extraVertices)
 	for index, vertex := range mesh.Vertices {
 		vertices[index] = sdl.Vertex{
 			Position: sdl.FPoint{
@@ -69,30 +87,31 @@ func meshGeometry(mesh Mesh, box, exact claygo.BoundingBox, density float32) ([]
 			Color: fColor(vertex.Color, 1),
 		}
 	}
-	indices := mesh.Indices
-	for _, index := range indices {
-		if index < 0 || int(index) >= len(vertices) {
-			return nil, nil, fmt.Errorf("mesh index %d is outside %d vertices", index, len(vertices))
-		}
-	}
-	if len(indices)%3 != 0 {
-		return nil, nil, fmt.Errorf("mesh has %d indices; want triangle triples", len(indices))
-	}
 	if len(mesh.Paths) == 0 {
-		return vertices, indices, nil
+		return vertices, mesh.Indices, nil
 	}
-	// Paths are indexed, so the triangles before them are too, and the
-	// caller's indices are copied rather than appended to.
-	if len(indices) == 0 {
-		indices = make([]int32, len(vertices))
+	// A triangle-only entry borrows its indices from the caller. Only a
+	// mesh with paths owns an index buffer that we can overwrite.
+	var indices []int32
+	if len(entry.sourcePaths) != 0 {
+		indices = entry.indices
+	}
+	if len(mesh.Indices) == 0 {
+		indices = meshBuffer(indices, len(vertices), extraIndices)
 		for index := range indices {
 			indices[index] = int32(index)
 		}
 	} else {
-		indices = slices.Clone(indices)
+		indices = meshBuffer(indices, len(mesh.Indices), extraIndices)
+		copy(indices, mesh.Indices)
+	}
+	var local [64]sdl.FPoint
+	scratch := local[:0]
+	if longest > len(local) {
+		scratch = make([]sdl.FPoint, 0, longest)
 	}
 	for _, path := range mesh.Paths {
-		points := pathPoints(path, exact)
+		points := pathPoints(scratch, path, exact)
 		if path.Fill {
 			vertices, indices = appendFill(vertices, indices, points, path.Color)
 		} else {
@@ -102,10 +121,39 @@ func meshGeometry(mesh Mesh, box, exact claygo.BoundingBox, density float32) ([]
 	return vertices, indices, nil
 }
 
+// pathCapacity counts the triangles and their edge fades before pathPoints
+// removes repeated points. All paths share the longest path's scratch space.
+func pathCapacity(paths []MeshPath, density float32) (vertices, indices, longest int) {
+	for _, path := range paths {
+		n := len(path.Points)
+		longest = max(longest, n)
+		if path.Fill {
+			if n >= 3 {
+				vertices += 2 * n
+				indices += 6*n + 3*(n-2) // fringe and triangle fan
+			}
+			continue
+		}
+		width := path.Width * density
+		if n < 2 || width <= 0 {
+			continue
+		}
+		vertices += 4 * n
+		segments := n - 1
+		if path.Closed && n > 2 {
+			segments++
+		}
+		indices += 12 * segments // two fades
+		if width > 1 {
+			indices += 6 * segments // solid core
+		}
+	}
+	return vertices, indices, longest
+}
+
 // pathPoints returns path's points in the pixels of box, without repeats,
 // nor a last point back on the first of a closed or filled path.
-func pathPoints(path MeshPath, box claygo.BoundingBox) []sdl.FPoint {
-	points := make([]sdl.FPoint, 0, len(path.Points))
+func pathPoints(points []sdl.FPoint, path MeshPath, box claygo.BoundingBox) []sdl.FPoint {
 	for _, point := range path.Points {
 		next := sdl.FPoint{X: box.X + point.X*box.Width, Y: box.Y + point.Y*box.Height}
 		if count := len(points); count == 0 || !samePoint(points[count-1], next) {
@@ -285,11 +333,14 @@ func (r *Renderer) drawMesh(command claygo.RenderCommand, mesh Mesh) error {
 	density := r.scale.density
 	entry := r.meshes[command.ID]
 	if !entry.matches(mesh, box, exact, density) {
-		vertices, indices, err := meshGeometry(mesh, box, exact, density)
+		if entry == nil {
+			entry = new(meshEntry)
+		}
+		vertices, indices, err := entry.geometry(mesh, box, exact, density)
 		if err != nil {
 			return err
 		}
-		entry = &meshEntry{
+		*entry = meshEntry{
 			revision: mesh.Revision, box: box, exact: exact, density: density,
 			sourceVertices: mesh.Vertices, sourceIndices: mesh.Indices, sourcePaths: mesh.Paths,
 			vertices: vertices, indices: indices, bounds: verticesBounds(vertices),

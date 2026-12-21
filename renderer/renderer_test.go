@@ -103,7 +103,7 @@ func TestMeshGeometryMapsNormalizedVerticesAndRejectsBadIndices(t *testing.T) {
 		Indices: []int32{0, 1, 2},
 	}
 	box := claygo.BoundingBox{X: 10, Y: 20, Width: 80, Height: 40}
-	vertices, indices, err := meshGeometry(mesh, box, box, 1)
+	vertices, indices, err := new(meshEntry).geometry(mesh, box, box, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestMeshGeometryMapsNormalizedVerticesAndRejectsBadIndices(t *testing.T) {
 		t.Fatalf("mesh geometry = %#v, %#v", vertices, indices)
 	}
 	mesh.Indices[2] = 3
-	if _, _, err := meshGeometry(mesh, claygo.BoundingBox{}, claygo.BoundingBox{}, 1); err == nil {
+	if _, _, err := new(meshEntry).geometry(mesh, claygo.BoundingBox{}, claygo.BoundingBox{}, 1); err == nil {
 		t.Fatal("out-of-range mesh index was accepted")
 	}
 }
@@ -163,7 +163,7 @@ func TestMeshPathsFadeOverAPixelAroundTheirEdges(t *testing.T) {
 	white := claygo.RGBA(255, 255, 255, 255)
 	for _, test := range []struct{ width, density float32 }{{1, 1}, {1, 1.5}, {3, 2}, {0.5, 1}} {
 		mesh := Mesh{Paths: []MeshPath{{Points: []claygo.Vector2{{X: 0.5}, {X: 0.5, Y: 1}}, Width: test.width, Color: white}}}
-		vertices, indices, err := meshGeometry(mesh, box, box, test.density)
+		vertices, indices, err := new(meshEntry).geometry(mesh, box, box, test.density)
 		if err != nil || len(indices) == 0 {
 			t.Fatalf("line geometry: %d indices, %v", len(indices), err)
 		}
@@ -185,13 +185,13 @@ func TestMeshPathsFadeOverAPixelAroundTheirEdges(t *testing.T) {
 	// nothing.
 	closed := append(slices.Clone(square), square[0])
 	for _, path := range []MeshPath{{Points: closed, Width: 1, Color: white, Closed: true}, {Points: closed, Color: white, Fill: true}} {
-		if _, indices, _ := meshGeometry(Mesh{Paths: []MeshPath{path}}, box, box, 1); len(indices) != map[bool]int{false: 48, true: 30}[path.Fill] {
+		if _, indices, _ := new(meshEntry).geometry(Mesh{Paths: []MeshPath{path}}, box, box, 1); len(indices) != map[bool]int{false: 48, true: 30}[path.Fill] {
 			t.Errorf("a square path, filled %v, has %d indices", path.Fill, len(indices))
 		}
 	}
 	// A sharp turn's corner reaches no further than the miter limit allows.
 	turn := []claygo.Vector2{{X: 0.2, Y: 0.5}, {X: 0.8, Y: 0.5}, {X: 0.4, Y: 0.51}}
-	if vertices, _, err := meshGeometry(Mesh{Paths: []MeshPath{{Points: turn, Width: 2, Color: white}}}, box, box, 1); err != nil {
+	if vertices, _, err := new(meshEntry).geometry(Mesh{Paths: []MeshPath{{Points: turn, Width: 2, Color: white}}}, box, box, 1); err != nil {
 		t.Fatal(err)
 	} else {
 		for _, vertex := range vertices[4:8] {
@@ -202,11 +202,11 @@ func TestMeshPathsFadeOverAPixelAroundTheirEdges(t *testing.T) {
 	}
 	// Paths are placed in the exact box, not the one rounded to pixels.
 	rounded := claygo.BoundingBox{X: 1, Y: 1, Width: 40, Height: 20}
-	if vertices, _, err := meshGeometry(Mesh{Paths: []MeshPath{{Points: square, Color: white, Fill: true}}}, rounded, box, 1); err != nil || vertices[0].Position != (sdl.FPoint{X: 10.5, Y: 5.5}) {
+	if vertices, _, err := new(meshEntry).geometry(Mesh{Paths: []MeshPath{{Points: square, Color: white, Fill: true}}}, rounded, box, 1); err != nil || vertices[0].Position != (sdl.FPoint{X: 10.5, Y: 5.5}) {
 		t.Fatalf("a path was placed by the rounded box, or failed: %v", err)
 	}
 	for _, points := range [][]claygo.Vector2{square, {square[0], square[3], square[2], square[1]}} {
-		vertices, _, err := meshGeometry(Mesh{Paths: []MeshPath{{Points: points, Color: white, Fill: true}}}, box, box, 1)
+		vertices, _, err := new(meshEntry).geometry(Mesh{Paths: []MeshPath{{Points: points, Color: white, Fill: true}}}, box, box, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
